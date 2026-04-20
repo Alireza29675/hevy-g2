@@ -2,7 +2,7 @@
   "package_id": "cc.alireza.hevyg2",
   "edition": "202601",
   "name": "Hevy G2",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "min_app_version": "2.0.0",
   "min_sdk_version": "0.0.9",
   "entrypoint": "index.html",
