@@ -32,6 +32,7 @@ import { render as renderPhone, type PhoneView } from './phone';
 type AppRoute =
   | { kind: 'setup'; error?: string; loading?: boolean }
   | { kind: 'picker'; loading?: boolean; error?: string }
+  | { kind: 'tutorial'; routine: HevyRoutine }
   | { kind: 'session'; routine: HevyRoutine; session: SessionState }
   | { kind: 'done'; routine: HevyRoutine };
 
@@ -100,6 +101,8 @@ function toPhoneView(route: AppRoute): PhoneView {
         loading: route.loading,
         error: route.error,
       };
+    case 'tutorial':
+      return { kind: 'tutorial', routine: route.routine };
     case 'session':
       return {
         kind: 'session',
@@ -121,6 +124,8 @@ function toGlassesView(route: AppRoute): GlassesView {
       if (route.loading) return { kind: 'loading' };
       if (route.error) return { kind: 'error', message: route.error };
       return { kind: 'idle' };
+    case 'tutorial':
+      return { kind: 'tutorial' };
     case 'session':
       return {
         kind: 'session',
@@ -151,6 +156,17 @@ const callbacks = {
       return;
     }
     prefetchHistoryForRoutine(routine).catch((err) => console.warn('history prefetch', err));
+    if (getItem('tutorial_seen') !== 'yes') {
+      await setRoute({ kind: 'tutorial', routine });
+      return;
+    }
+    await setRoute({ kind: 'session', routine, session });
+  },
+  onDismissTutorial: async () => {
+    if (state.route.kind !== 'tutorial') return;
+    await setItem('tutorial_seen', 'yes');
+    const routine = state.route.routine;
+    const session = createSession(routine);
     await setRoute({ kind: 'session', routine, session });
   },
   onRefresh: loadRoutinesAndGoToPicker,
@@ -255,16 +271,20 @@ async function loadRoutinesAndGoToPicker(): Promise<void> {
 }
 
 async function handleClickEvent(): Promise<void> {
+  if (state.route.kind === 'tutorial') {
+    await callbacks.onDismissTutorial();
+    return;
+  }
   if (state.route.kind !== 'session') return;
   await callbacks.onAdvance();
 }
 
 async function handleDoubleClickEvent(): Promise<void> {
-  if (state.route.kind === 'session') {
-    await setRoute({ kind: 'picker' });
-    return;
-  }
-  if (state.route.kind === 'done') {
+  if (
+    state.route.kind === 'session' ||
+    state.route.kind === 'tutorial' ||
+    state.route.kind === 'done'
+  ) {
     await setRoute({ kind: 'picker' });
     return;
   }

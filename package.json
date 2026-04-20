@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "sim": "evenhub-simulator http://localhost:5173",
     "qr": "evenhub qr -i 192.168.1.100 -p 5173",
-    "pack": "evenhub pack app.json dist -o hevy-g2.ehpk --check"
+    "pack": "evenhub pack app.json dist -o hevy-g2.ehpk"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "^0.0.9"

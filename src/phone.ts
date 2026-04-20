@@ -5,12 +5,14 @@ import {
   currentSet,
   currentTrack,
   isTimerBased,
+  nextExerciseTitle,
   totalExerciseSetsLabel,
 } from './session';
 
 export type PhoneView =
   | { kind: 'setup'; error?: string; loading?: boolean }
   | { kind: 'picker'; routines: HevyRoutine[]; folders: HevyFolder[]; loading?: boolean; error?: string }
+  | { kind: 'tutorial'; routine: HevyRoutine }
   | { kind: 'session'; session: SessionState; routine: HevyRoutine; last: PreviousSessionSet | null; elapsedSec: number }
   | { kind: 'done'; routine: HevyRoutine };
 
@@ -23,6 +25,7 @@ export type PhoneCallbacks = {
   onAdvance: () => void;
   onBack: () => void;
   onReturnToPicker: () => void;
+  onDismissTutorial: () => void;
 };
 
 const root = () => document.getElementById('app')!;
@@ -37,6 +40,9 @@ export function render(view: PhoneView, bridgeConnected: boolean, cb: PhoneCallb
     case 'picker':
       el.appendChild(renderPicker(view, bridgeConnected, cb));
       break;
+    case 'tutorial':
+      el.appendChild(renderTutorial(view, cb));
+      break;
     case 'session':
       el.appendChild(renderSession(view, cb));
       break;
@@ -44,6 +50,62 @@ export function render(view: PhoneView, bridgeConnected: boolean, cb: PhoneCallb
       el.appendChild(renderDone(view, cb));
       break;
   }
+}
+
+function renderTutorial(view: Extract<PhoneView, { kind: 'tutorial' }>, cb: PhoneCallbacks): HTMLElement {
+  const wrap = div();
+
+  const title = h1('How it works');
+  const sub = div('subtitle');
+  sub.textContent = `Before ${view.routine.title}, a quick primer.`;
+  wrap.append(title, sub);
+
+  const card = div('card');
+  card.style.padding = '20px';
+  card.innerHTML = `
+    <div style="margin-bottom:18px;display:flex;align-items:flex-start;gap:12px">
+      <div style="font-size:22px;line-height:1">👆</div>
+      <div>
+        <div style="font-weight:600;margin-bottom:2px">Single tap → complete a set</div>
+        <div class="card-meta">After each set, tap the temple pad. The next exercise and target show up automatically.</div>
+      </div>
+    </div>
+    <div style="margin-bottom:18px;display:flex;align-items:flex-start;gap:12px">
+      <div style="font-size:22px;line-height:1">👆👆</div>
+      <div>
+        <div style="font-weight:600;margin-bottom:2px">Double tap → go back</div>
+        <div class="card-meta">In a workout: back to routine list. On routine list: invokes the host exit dialog.</div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:flex-start;gap:12px">
+      <div style="font-size:22px;line-height:1">⏱</div>
+      <div>
+        <div style="font-weight:600;margin-bottom:2px">Timer sets run a count-up</div>
+        <div class="card-meta">Stretches and cardio warmups show a live clock. Tap when done.</div>
+      </div>
+    </div>
+  `;
+  wrap.appendChild(card);
+
+  const note = div('card-meta');
+  note.style.textAlign = 'center';
+  note.style.margin = '10px 0 14px';
+  note.textContent = 'You can also single-tap the glasses to start.';
+  wrap.appendChild(note);
+
+  const btn = document.createElement('button');
+  btn.className = 'primary';
+  btn.textContent = 'Got it — start workout';
+  btn.addEventListener('click', cb.onDismissTutorial);
+  wrap.appendChild(btn);
+
+  const backBtn = document.createElement('button');
+  backBtn.className = 'secondary';
+  backBtn.textContent = '← Pick a different routine';
+  backBtn.addEventListener('click', cb.onReturnToPicker);
+  wrap.appendChild(backBtn);
+
+  return wrap;
 }
 
 function renderSetup(view: Extract<PhoneView, { kind: 'setup' }>, cb: PhoneCallbacks): HTMLElement {
@@ -215,7 +277,12 @@ function renderSession(view: Extract<PhoneView, { kind: 'session' }>, cb: PhoneC
 
     if (track.supersetId !== null) {
       const badge = div('superset-badge');
-      badge.textContent = `Exercise ${(track.supersetPosition ?? 0) + 1} of ${track.supersetSize} · Round ${(track.supersetRound ?? 0) + 1}/${track.supersetTotalRounds}`;
+      const round = (track.supersetRound ?? 0) + 1;
+      const totalRounds = track.supersetTotalRounds ?? 1;
+      const nextTitle = nextExerciseTitle(s);
+      badge.textContent = nextTitle
+        ? `Round ${round}/${totalRounds} · Next: ${nextTitle}`
+        : `Round ${round}/${totalRounds}`;
       card.appendChild(badge);
     }
 

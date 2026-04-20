@@ -103,6 +103,18 @@ export function currentSet(s: SessionState): HevySet | null {
   return s.exercises[t.exerciseIndex].sets[t.setIndex] ?? null;
 }
 
+export function nextTrack(s: SessionState): Track | null {
+  if (s.done) return null;
+  const next = s.trackIndex + 1;
+  return s.tracks[next] ?? null;
+}
+
+export function nextExerciseTitle(s: SessionState): string | null {
+  const t = nextTrack(s);
+  if (!t) return null;
+  return s.exercises[t.exerciseIndex].title;
+}
+
 export function totalSetsForExercise(s: SessionState, exerciseIndex: number): number {
   return s.exercises[exerciseIndex]?.sets.length ?? 0;
 }

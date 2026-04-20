@@ -1,6 +1,6 @@
 import type { EvenAppBridge } from '@evenrealities/even_hub_sdk';
 
-const KEYS = ['hevy_api_key'] as const;
+const KEYS = ['hevy_api_key', 'tutorial_seen'] as const;
 export type StorageKey = typeof KEYS[number];
 
 const cache = new Map<string, string>();

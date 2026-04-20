@@ -10,6 +10,7 @@ import {
   currentSet,
   currentTrack,
   isTimerBased,
+  nextExerciseTitle,
   totalExerciseSetsLabel,
   type SessionState,
 } from './session';
@@ -130,6 +131,7 @@ export type GlassesView =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
+  | { kind: 'tutorial' }
   | { kind: 'session'; session: SessionState; last?: PreviousSessionSet | null; elapsedSec?: number }
   | { kind: 'done'; routineTitle: string };
 
@@ -154,6 +156,14 @@ function formatView(v: GlassesView): { header: string; content: string } {
       return {
         header: 'Hevy G2 · error',
         content: '\n\n   ' + truncate(v.message, 60),
+      };
+    case 'tutorial':
+      return {
+        header: 'How it works',
+        content:
+          '\n\n   Single tap  →  complete a set' +
+          '\n   Double tap  →  go back' +
+          '\n\n   Tap to start.',
       };
     case 'done':
       return {
@@ -203,12 +213,19 @@ function formatSessionView(
 
   if (track.supersetId !== null) {
     lines.push('');
-    lines.push(
-      `   Superset ${supersetLetter(track.supersetId)}  ·  Ex ${(track.supersetPosition ?? 0) + 1}/${track.supersetSize}  ·  Round ${(track.supersetRound ?? 0) + 1}/${track.supersetTotalRounds}`,
-    );
+    lines.push(formatSupersetLine(s, track));
   }
 
   return { header, content: lines.join('\n') };
+}
+
+function formatSupersetLine(s: SessionState, track: NonNullable<ReturnType<typeof currentTrack>>): string {
+  const letter = supersetLetter(track.supersetId!);
+  const round = (track.supersetRound ?? 0) + 1;
+  const totalRounds = track.supersetTotalRounds ?? 1;
+  const nextTitle = nextExerciseTitle(s);
+  const nextPart = nextTitle ? `  ·  Next: ${truncate(nextTitle, 20)}` : '';
+  return `   Superset ${letter}  ·  Round ${round}/${totalRounds}${nextPart}`;
 }
 
 function supersetLetter(id: number): string {
