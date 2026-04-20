@@ -4,6 +4,16 @@ Drive your Hevy routine from your G2 smart glasses. Pick a routine on the phone,
 
 Built on the [Even Hub SDK](https://hub.evenrealities.com/docs) for G2 glasses. Uses the [Hevy public API](https://api.hevyapp.com/docs/) — requires a Hevy Pro subscription.
 
+## What you see on the glasses
+
+| Home | First-run tutorial | Superset |
+|---|---|---|
+| ![home](screenshots/01-picker.png) | ![tutorial](screenshots/02-tutorial.png) | ![superset](screenshots/05-session-superset.png) |
+
+| Timer set (cardio / stretch) | Rep set (weight × reps) |
+|---|---|
+| ![timer](screenshots/03-session-timer.png) | ![plain](screenshots/04-session-plain.png) |
+
 ## Features
 
 - **Routine picker on the phone.** Grouped by your Hevy folders.

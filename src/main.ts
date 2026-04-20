@@ -300,6 +300,15 @@ async function boot(): Promise<void> {
 
   await initStorage(bridge);
 
+  // Dev URL hooks — useful for screenshots/debugging:
+  //   ?reset=tutorial  → forget onboarding was seen
+  //   ?reset=all       → also forget API key
+  //   ?autopick=<str>  → after boot, auto-pick the first routine whose title includes <str> (case-insensitive)
+  const params = new URLSearchParams(window.location.search);
+  const reset = params.get('reset');
+  if (reset === 'tutorial' || reset === 'all') await clearItem('tutorial_seen');
+  if (reset === 'all') await clearItem('hevy_api_key');
+
   if (bridge) {
     await ensureStartupPage(bridge, 'Hevy G2', 'Loading…');
     bridge.onEvenHubEvent(async (event) => {
@@ -313,6 +322,13 @@ async function boot(): Promise<void> {
     await loadRoutinesAndGoToPicker();
   } else {
     await setRoute({ kind: 'setup' });
+  }
+
+  const autoPick = params.get('autopick');
+  if (autoPick && state.route.kind === 'picker') {
+    const needle = autoPick.toLowerCase();
+    const match = state.routines.find((r) => r.title.toLowerCase().includes(needle));
+    if (match) await callbacks.onPickRoutine(match);
   }
 }
 
