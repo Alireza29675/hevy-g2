@@ -1,135 +1,52 @@
 import {
   waitForEvenAppBridge,
-  TextContainerProperty,
-  CreateStartUpPageContainer,
-  RebuildPageContainer,
-  TextContainerUpgrade,
   OsEventTypeList,
   type EvenAppBridge,
   type EvenHubEvent,
 } from '@evenrealities/even_hub_sdk';
 
-// ─── Display constants ────────────────────────────────────────────────────────
-const DISPLAY_W = 576;
-const DISPLAY_H = 288;
-const HEADER_H = 40;
+import {
+  fetchAllFolders,
+  fetchAllRoutines,
+  fetchExerciseHistory,
+  verifyApiKey,
+  buildPreviousSessionBySet,
+  type HevyFolder,
+  type HevyRoutine,
+  type PreviousSessionSet,
+} from './hevy';
+import {
+  advance,
+  createSession,
+  currentExercise,
+  currentTrack,
+  goBack,
+  isTimerBased,
+  currentSet,
+  type SessionState,
+} from './session';
+import { getItem, initStorage, setItem, clearItem } from './storage';
+import { ensureStartupPage, renderGlasses, type GlassesView } from './glasses';
+import { render as renderPhone, type PhoneView } from './phone';
 
-// ─── Container IDs & names ────────────────────────────────────────────────────
-// IDs and names must match exactly on every textContainerUpgrade call.
-const C_HEADER = { id: 1, name: 'header' } as const;
-const C_CONTENT = { id: 2, name: 'content' } as const;
+type AppRoute =
+  | { kind: 'setup'; error?: string; loading?: boolean }
+  | { kind: 'picker'; loading?: boolean; error?: string }
+  | { kind: 'session'; routine: HevyRoutine; session: SessionState }
+  | { kind: 'done'; routine: HevyRoutine };
 
-// ─── State ────────────────────────────────────────────────────────────────────
-let bridge: EvenAppBridge;
+type HistoryByTemplate = Map<string, Map<number, PreviousSessionSet>>;
 
-// Persist the "startup page created" fact across HMR reloads. The firmware
-// remembers the page across JS page reloads, but `window` resets — without this
-// flag, createStartUpPageContainer would return result=1 on every HMR reload.
-const STARTUP_KEY = '__g2StartupRendered';
-declare global {
-  interface Window { [STARTUP_KEY]?: boolean }
-}
+const state = {
+  bridge: null as EvenAppBridge | null,
+  bridgeReady: false,
+  route: { kind: 'setup' } as AppRoute,
+  routines: [] as HevyRoutine[],
+  folders: [] as HevyFolder[],
+  history: new Map() as HistoryByTemplate,
+  timerHandle: null as ReturnType<typeof setInterval> | null,
+};
 
-// ─── Scroll throttle ─────────────────────────────────────────────────────────
-// A single physical swipe fires multiple events; debounce them.
-const SCROLL_COOLDOWN_MS = 300;
-let lastScrollTime = 0;
-function scrollThrottled(): boolean {
-  const now = Date.now();
-  if (now - lastScrollTime < SCROLL_COOLDOWN_MS) return true;
-  lastScrollTime = now;
-  return false;
-}
-
-// ─── Render flight guard ──────────────────────────────────────────────────────
-// Guards textContainerUpgrade against concurrent calls. Queues one pending
-// render so the last state always lands.
-let renderInFlight = false;
-let pendingRender: (() => Promise<void>) | null = null;
-
-async function safeUpgrade(containerID: number, containerName: string, content: string): Promise<void> {
-  const doUpgrade = async () => {
-    renderInFlight = true;
-    try {
-      await bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID,
-          containerName,
-          content,
-          contentOffset: 0,
-          contentLength: 2000, // "replace all" idiom — real apps always pass 2000
-        }),
-      );
-    } finally {
-      renderInFlight = false;
-      if (pendingRender) {
-        const next = pendingRender;
-        pendingRender = null;
-        await next();
-      }
-    }
-  };
-
-  if (renderInFlight) {
-    pendingRender = doUpgrade; // queue only the latest; earlier pending is discarded
-    return;
-  }
-  await doUpgrade();
-}
-
-// ─── Layout builders ──────────────────────────────────────────────────────────
-function headerContainer(text: string) {
-  return new TextContainerProperty({
-    containerID: C_HEADER.id,
-    containerName: C_HEADER.name,
-    xPosition: 0,
-    yPosition: 0,
-    width: DISPLAY_W,
-    height: HEADER_H,
-    isEventCapture: 0,      // header never captures events
-    content: text,          // ← field is `content`, NOT `text`
-    borderWidth: 0,
-    paddingLength: 4,
-  });
-}
-
-function contentContainer(text: string) {
-  return new TextContainerProperty({
-    containerID: C_CONTENT.id,
-    containerName: C_CONTENT.name,
-    xPosition: 0,
-    yPosition: HEADER_H,
-    width: DISPLAY_W,
-    height: DISPLAY_H - HEADER_H,
-    isEventCapture: 1,      // exactly ONE container must have isEventCapture = 1
-    content: text,
-    borderWidth: 0,
-    paddingLength: 8,
-  });
-}
-
-// ─── Page rendering ───────────────────────────────────────────────────────────
-// Handles both initial startup (exactly once ever) and subsequent layout changes.
-// Use safeUpgrade() for content-only updates (flicker-free).
-async function rebuildPage(headerText: string, contentText: string): Promise<void> {
-  const cfg = {
-    containerTotalNum: 2,
-    textObject: [headerContainer(headerText), contentContainer(contentText)],
-  };
-
-  if (!window[STARTUP_KEY]) {
-    const result = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer(cfg));
-    window[STARTUP_KEY] = true;
-    // Non-zero usually means the firmware already has a page (HMR reload).
-    // Fall through to rebuild in that case.
-    if (result === 0) return;
-  }
-  await bridge.rebuildPageContainer(new RebuildPageContainer(cfg));
-}
-
-// ─── Event type normalization ─────────────────────────────────────────────────
-// The SDK event type field is inconsistent across versions and event sources.
-// CLICK_EVENT=0 normalizes to undefined via fromJson; handle all shapes.
 function resolveEventType(event: EvenHubEvent): OsEventTypeList | undefined {
   const jd = ((event as { jsonData?: Record<string, unknown> }).jsonData ?? {}) as Record<string, unknown>;
   const raw =
@@ -139,7 +56,6 @@ function resolveEventType(event: EvenHubEvent): OsEventTypeList | undefined {
     jd.eventType ??
     jd.event_type ??
     jd.type;
-
   if (typeof raw === 'number') {
     switch (raw) {
       case 0: return OsEventTypeList.CLICK_EVENT;
@@ -148,7 +64,6 @@ function resolveEventType(event: EvenHubEvent): OsEventTypeList | undefined {
       case 3: return OsEventTypeList.DOUBLE_CLICK_EVENT;
     }
   }
-
   if (typeof raw === 'string') {
     const v = raw.toUpperCase();
     if (v.includes('DOUBLE')) return OsEventTypeList.DOUBLE_CLICK_EVENT;
@@ -156,90 +71,246 @@ function resolveEventType(event: EvenHubEvent): OsEventTypeList | undefined {
     if (v.includes('SCROLL_TOP') || v.includes('UP')) return OsEventTypeList.SCROLL_TOP_EVENT;
     if (v.includes('SCROLL_BOTTOM') || v.includes('DOWN')) return OsEventTypeList.SCROLL_BOTTOM_EVENT;
   }
-
-  // Any known-source event without a resolved type is a click (CLICK_EVENT=0 → undefined)
   if (event.listEvent || event.textEvent || event.sysEvent) return OsEventTypeList.CLICK_EVENT;
   return undefined;
 }
 
-// ─── App state ────────────────────────────────────────────────────────────────
-// The app is a tiny state machine: track current screen + any mutable state.
-// Replace with your real logic.
-type Screen = 'home';
-let screen: Screen = 'home';
+function getLastSet(session: SessionState): PreviousSessionSet | null {
+  const track = currentTrack(session);
+  const ex = currentExercise(session);
+  if (!track || !ex) return null;
+  const byExercise = state.history.get(ex.exercise_template_id);
+  if (!byExercise) return null;
+  return byExercise.get(track.setIndex) ?? null;
+}
 
-async function renderCurrent(): Promise<void> {
-  // TODO: replace with your app's render logic
-  switch (screen) {
-    case 'home':
-      await safeUpgrade(C_CONTENT.id, C_CONTENT.name, 'Your app starts here.\n\nTap to act.\nDouble-tap to exit.');
-      return;
+function getElapsedSec(session: SessionState): number {
+  return Math.max(0, Math.floor((Date.now() - session.trackStartedAt) / 1000));
+}
+
+function toPhoneView(route: AppRoute): PhoneView {
+  switch (route.kind) {
+    case 'setup':
+      return { kind: 'setup', error: route.error, loading: route.loading };
+    case 'picker':
+      return {
+        kind: 'picker',
+        routines: state.routines,
+        folders: state.folders,
+        loading: route.loading,
+        error: route.error,
+      };
+    case 'session':
+      return {
+        kind: 'session',
+        session: route.session,
+        routine: route.routine,
+        last: getLastSet(route.session),
+        elapsedSec: getElapsedSec(route.session),
+      };
+    case 'done':
+      return { kind: 'done', routine: route.routine };
   }
 }
 
-// ─── Input handlers ───────────────────────────────────────────────────────────
-async function onTap(): Promise<void> {
-  // TODO: handle single-tap per screen
-  await renderCurrent();
+function toGlassesView(route: AppRoute): GlassesView {
+  switch (route.kind) {
+    case 'setup':
+      return { kind: 'idle' };
+    case 'picker':
+      if (route.loading) return { kind: 'loading' };
+      if (route.error) return { kind: 'error', message: route.error };
+      return { kind: 'idle' };
+    case 'session':
+      return {
+        kind: 'session',
+        session: route.session,
+        last: getLastSet(route.session),
+        elapsedSec: getElapsedSec(route.session),
+      };
+    case 'done':
+      return { kind: 'done', routineTitle: route.routine.title };
+  }
 }
 
-async function onDoubleTap(): Promise<void> {
-  // ⚠️ Even Hub REVIEW GATE: on the root/home screen, double-tap MUST invoke
-  // the host's exit dialog via shutDownPageContainer(1). On any non-root screen,
-  // double-tap should "go back" instead.
-  if (screen === 'home') {
-    await bridge.shutDownPageContainer(1);
+const callbacks = {
+  onSaveApiKey: async (key: string) => {
+    await setRoute({ kind: 'setup', loading: true });
+    const ok = await verifyApiKey(key);
+    if (!ok) {
+      await setRoute({ kind: 'setup', error: 'That key was rejected. Check your Hevy Pro settings.' });
+      return;
+    }
+    await setItem('hevy_api_key', key);
+    await loadRoutinesAndGoToPicker();
+  },
+  onPickRoutine: async (routine: HevyRoutine) => {
+    const session = createSession(routine);
+    if (session.tracks.length === 0) {
+      await setRoute({ kind: 'picker', error: 'That routine has no sets yet.' });
+      return;
+    }
+    prefetchHistoryForRoutine(routine).catch((err) => console.warn('history prefetch', err));
+    await setRoute({ kind: 'session', routine, session });
+  },
+  onRefresh: loadRoutinesAndGoToPicker,
+  onResetApiKey: async () => {
+    await clearItem('hevy_api_key');
+    state.routines = [];
+    state.folders = [];
+    state.history.clear();
+    await setRoute({ kind: 'setup' });
+  },
+  onFinishWorkout: async () => {
+    if (state.route.kind !== 'session') return;
+    await setRoute({ kind: 'done', routine: state.route.routine });
+  },
+  onAdvance: async () => {
+    if (state.route.kind !== 'session') return;
+    const next = advance(state.route.session);
+    if (next.done) {
+      await setRoute({ kind: 'done', routine: state.route.routine });
+    } else {
+      await setRoute({ kind: 'session', routine: state.route.routine, session: next });
+    }
+  },
+  onBack: async () => {
+    if (state.route.kind !== 'session') return;
+    const next = goBack(state.route.session);
+    await setRoute({ kind: 'session', routine: state.route.routine, session: next });
+  },
+  onReturnToPicker: async () => {
+    await setRoute({ kind: 'picker' });
+  },
+};
+
+async function setRoute(route: AppRoute): Promise<void> {
+  state.route = route;
+  stopTimerLoop();
+  renderPhone(toPhoneView(route), state.bridgeReady, callbacks);
+  if (state.bridge) {
+    await renderGlasses(state.bridge, toGlassesView(route));
+  }
+  maybeStartTimerLoop();
+}
+
+function maybeStartTimerLoop(): void {
+  if (state.route.kind !== 'session') return;
+  const set = currentSet(state.route.session);
+  if (!isTimerBased(set)) return;
+  state.timerHandle = setInterval(() => {
+    if (state.route.kind !== 'session') {
+      stopTimerLoop();
+      return;
+    }
+    // Re-render the phone + glasses with updated elapsed.
+    renderPhone(toPhoneView(state.route), state.bridgeReady, callbacks);
+    if (state.bridge) {
+      void renderGlasses(state.bridge, toGlassesView(state.route));
+    }
+  }, 1000);
+}
+
+function stopTimerLoop(): void {
+  if (state.timerHandle) {
+    clearInterval(state.timerHandle);
+    state.timerHandle = null;
+  }
+}
+
+async function prefetchHistoryForRoutine(routine: HevyRoutine): Promise<void> {
+  const key = getItem('hevy_api_key');
+  if (!key) return;
+  const uniqueIds = new Set<string>();
+  for (const ex of routine.exercises) uniqueIds.add(ex.exercise_template_id);
+  await Promise.all(
+    Array.from(uniqueIds).map(async (id) => {
+      if (state.history.has(id)) return;
+      const entries = await fetchExerciseHistory(key, id);
+      state.history.set(id, buildPreviousSessionBySet(entries));
+      if (state.route.kind === 'session') {
+        renderPhone(toPhoneView(state.route), state.bridgeReady, callbacks);
+        if (state.bridge) void renderGlasses(state.bridge, toGlassesView(state.route));
+      }
+    }),
+  );
+}
+
+async function loadRoutinesAndGoToPicker(): Promise<void> {
+  const key = getItem('hevy_api_key');
+  if (!key) {
+    await setRoute({ kind: 'setup' });
     return;
   }
-  // TODO: pop to previous screen
-  screen = 'home';
-  await renderCurrent();
+  await setRoute({ kind: 'picker', loading: true });
+  try {
+    const [routines, folders] = await Promise.all([fetchAllRoutines(key), fetchAllFolders(key)]);
+    state.routines = routines;
+    state.folders = folders;
+    await setRoute({ kind: 'picker' });
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : String(e)).slice(0, 120);
+    await setRoute({ kind: 'picker', error: msg });
+  }
 }
 
-async function onSwipeUp(): Promise<void> {
-  if (scrollThrottled()) return;
-  // TODO: previous screen / page
+async function handleClickEvent(): Promise<void> {
+  if (state.route.kind !== 'session') return;
+  await callbacks.onAdvance();
 }
 
-async function onSwipeDown(): Promise<void> {
-  if (scrollThrottled()) return;
-  // TODO: next screen / page
+async function handleDoubleClickEvent(): Promise<void> {
+  if (state.route.kind === 'session') {
+    await setRoute({ kind: 'picker' });
+    return;
+  }
+  if (state.route.kind === 'done') {
+    await setRoute({ kind: 'picker' });
+    return;
+  }
+  if (state.bridge) {
+    await state.bridge.shutDownPageContainer(1);
+  }
 }
 
-// ─── Lifecycle ────────────────────────────────────────────────────────────────
-// NOTE: lifecycle events (FOREGROUND_ENTER/EXIT, ABNORMAL_EXIT) do NOT fire
-// in the simulator — only on real hardware.
-async function onForeground(): Promise<void> { await renderCurrent(); }
-function onBackground(): void { /* pause intervals, release audio */ }
-function onDisconnect(): void { /* cleanup */ }
+async function boot(): Promise<void> {
+  const bridge = await waitForBridgeOrTimeout(3000);
+  state.bridge = bridge;
+  state.bridgeReady = !!bridge;
 
-// ─── Boot ─────────────────────────────────────────────────────────────────────
-async function main(): Promise<void> {
-  bridge = await waitForEvenAppBridge();
+  await initStorage(bridge);
 
-  await rebuildPage('My G2 App', 'Loading…');
-  await renderCurrent();
+  if (bridge) {
+    await ensureStartupPage(bridge, 'Hevy G2', 'Loading…');
+    bridge.onEvenHubEvent(async (event) => {
+      const et = resolveEventType(event);
+      if (et === OsEventTypeList.CLICK_EVENT) await handleClickEvent();
+      else if (et === OsEventTypeList.DOUBLE_CLICK_EVENT) await handleDoubleClickEvent();
+    });
+  }
 
-  bridge.onEvenHubEvent(async (event) => {
-    const et = resolveEventType(event);
-    switch (et) {
-      case OsEventTypeList.CLICK_EVENT: await onTap(); break;
-      case OsEventTypeList.DOUBLE_CLICK_EVENT: await onDoubleTap(); break;
-      case OsEventTypeList.SCROLL_TOP_EVENT: await onSwipeUp(); break;
-      case OsEventTypeList.SCROLL_BOTTOM_EVENT: await onSwipeDown(); break;
-      case OsEventTypeList.FOREGROUND_ENTER_EVENT: await onForeground(); break;
-      case OsEventTypeList.FOREGROUND_EXIT_EVENT: onBackground(); break;
-      case OsEventTypeList.ABNORMAL_EXIT_EVENT: onDisconnect(); break;
-    }
-  });
+  if (getItem('hevy_api_key')) {
+    await loadRoutinesAndGoToPicker();
+  } else {
+    await setRoute({ kind: 'setup' });
+  }
 }
 
-main().catch((err) => {
-  console.error('[g2-starter] boot failed', err);
+async function waitForBridgeOrTimeout(ms: number): Promise<EvenAppBridge | null> {
+  return Promise.race([
+    waitForEvenAppBridge(),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}
+
+boot().catch((err) => {
+  console.error('[hevy-g2] boot failed', err);
+  const app = document.getElementById('app');
+  if (app) {
+    app.innerHTML = `<div class="error">Boot failed: ${String(err?.message ?? err)}</div>`;
+  }
 });
 
-// Force full page reload on HMR — Vite's partial HMR doesn't work inside the
-// Even Realities WebView, and the firmware already holds the page state.
 if (import.meta.hot) {
   import.meta.hot.accept(() => window.location.reload());
 }
